@@ -427,7 +427,7 @@ top:50%;left:50%;transform-origin:0 0;
 
 /* ── ФОН ТРЕКА ── */
 #trackBg{position:absolute;inset:0;overflow:hidden}
-.tbg{position:absolute;inset:0;opacity:0;transition:opacity .9s ease}
+.tbg{position:absolute;inset:0;opacity:0;transition:opacity .3s ease}
 .tbg.in{opacity:1}
 .tbg>img,.tbg>video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:filter .3s ease,transform .3s ease}
 .tbg>i{position:absolute;inset:0;background:#05040c;opacity:0;transition:opacity .3s ease}
@@ -1118,8 +1118,9 @@ eqWake=()=>slWake(window,tick);
 new ResizeObserver(eqWake).observe(host)}
 
 /* ── PLAYBACK ── */
-function loadTrack(idx,auto){if(idx<0||idx>=tracks.length)return;_videoColorActive=false;cancelAnimationFrame(_videoColorRaf);const prevIdx=cur;cur=idx;const dir=(prevIdx<0||idx>prevIdx)?1:-1;const t=tracks[cur];applyTrackBg();audioEl.src=t.url;audioEl.load();updateTitlesAnimated();applyArtAnimated(t.cover||null,dir,t.coverIsVideo||false);updatePlaylistActive();if(auto){ensureCtx();if(actx.state==='suspended')actx.resume();audioEl.play().then(()=>{playing=true;refreshBtn();artAnim(true);updateMS();updatePlaylistActive();saveSettings()}).catch(console.warn)}else{playing=false;refreshBtn();artAnim(false);saveSettings()}}
-function togglePlay(){if(!tracks.length){document.getElementById('fileIn').click();return}if(cur===-1){loadTrack(0,true);return}ensureCtx();if(actx.state==='suspended')actx.resume();if(playing)audioEl.pause();else{if(!audioEl.src||audioEl.src===location.href){audioEl.src=tracks[cur].url;audioEl.load()}audioEl.play().then(()=>{playing=true;refreshBtn();artAnim(true);updateMS();updatePlaylistActive()}).catch(console.warn)}}
+let playRun=0;   // номер запуска: отменяет старт, если трек уже сменили
+function loadTrack(idx,auto){if(idx<0||idx>=tracks.length)return;_videoColorActive=false;cancelAnimationFrame(_videoColorRaf);const prevIdx=cur;cur=idx;const dir=(prevIdx<0||idx>prevIdx)?1:-1;const t=tracks[cur];applyTrackBg();audioEl.src=t.url;audioEl.load();updateTitlesAnimated();applyArtAnimated(t.cover||null,dir,t.coverIsVideo||false);updatePlaylistActive();if(auto){ensureCtx();if(actx.state==='suspended')actx.resume();const run=++playRun;bgWait().then(()=>{if(run!==playRun||tracks[cur]!==t)return;return audioEl.play().then(()=>{playing=true;refreshBtn();artAnim(true);updateMS();updatePlaylistActive();saveSettings()})}).catch(console.warn)}else{playRun++;playing=false;refreshBtn();artAnim(false);saveSettings()}}
+function togglePlay(){if(!tracks.length){document.getElementById('fileIn').click();return}if(cur===-1){loadTrack(0,true);return}playRun++;ensureCtx();if(actx.state==='suspended')actx.resume();if(playing)audioEl.pause();else{if(!audioEl.src||audioEl.src===location.href){audioEl.src=tracks[cur].url;audioEl.load()}audioEl.play().then(()=>{playing=true;refreshBtn();artAnim(true);updateMS();updatePlaylistActive()}).catch(console.warn)}}
 function prevTrack(){if(!tracks.length)return;loadTrack(shuf?rnd():(cur<=0?tracks.length-1:cur-1),true)}
 function nextTrack(){if(!tracks.length)return;let i=shuf?rnd():cur+1;if(i>=tracks.length)i=0;loadTrack(i,true)}
 function toggleShuffle(){shuf=!shuf;document.getElementById('bSh').classList.toggle('lit',shuf);saveSettings()}
@@ -1608,22 +1609,46 @@ buildCpSwatches();
 const BG_PRESETS={'Блюр':[22,15],'Темнение':[0,60],'Оба':[16,45]};
 let bgOpen=false,bgTarget=null,bgSaveT=null;
 const bgNow=()=>cur>=0?tracks[cur]:null;
+/* видео фона идёт по часам музыки: старт, пауза, перемотка и повтор вместе */
+const bgVids=new Map();
+function bgFollow(v,alive){bgVids.set(v,alive);v.addEventListener('loadeddata',()=>{v.pause();bgTick(true)},{once:true});
+v.addEventListener('seeked',()=>{if(v._sk){v._lead=Math.min(.5,(performance.now()-v._sk)/1000);v._sk=0}})}
+function bgTick(force){
+const on=!audioEl.paused&&!audioEl.ended,lag=on&&actx&&actx.outputLatency||0;
+bgVids.forEach((alive,v)=>{
+if(!alive()){bgVids.delete(v);return}
+if(v.readyState<1||!isFinite(v.duration)||!v.duration)return;
+const D=v.duration,now=performance.now(),want=Math.max(0,audioEl.currentTime-lag)%D;
+let d=want-v.currentTime;if(d>D/2)d-=D;else if(d<-D/2)d+=D;   // короткое видео идёт по кругу
+const a=Math.abs(d);
+if(force===true?a>.06:!v.seeking&&a>.7&&now-(v._at||0)>1000){
+v._at=now;v._sk=on?now:0;v.playbackRate=1;v.currentTime=(want+(on?v._lead||0:0))%D}
+else if(!v.seeking)v.playbackRate=on&&a>.03?1+Math.max(-.25,Math.min(.25,d)):1;   // мелкий сдвиг убираем скоростью, без рывка
+if(on){if(v.paused)v.play().catch(()=>{})}else if(!v.paused)v.pause()})}
+['playing','pause','seeking','seeked','ended'].forEach(n=>audioEl.addEventListener(n,()=>bgTick(true)));
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)bgTick(true)});
+setInterval(bgTick,200);
+/* музыка ждёт первый кадр фона, но не дольше секунды */
+function bgWait(){const l=document.getElementById('trackBg')._l;
+if(!l||!l._ready||document.hidden)return Promise.resolve();
+return Promise.race([l._ready,new Promise(r=>setTimeout(r,1000))])}
 function bgLayer(t,small){
 const w=document.createElement('div');w.className='tbg';
 const m=document.createElement(t.bgIsVideo?'video':'img');
-if(t.bgIsVideo){m.muted=true;m.loop=true;m.playsInline=true;m.autoplay=true}
-const ready=()=>{w.classList.add('in');if(t.bgIsVideo)m.play().catch(()=>{})};
+if(t.bgIsVideo){m.muted=true;m.loop=true;m.playsInline=true;m.autoplay=true;m.preload='auto';bgFollow(m,()=>!w._off);
+w._ready=new Promise(r=>['canplay','error'].forEach(n=>m.addEventListener(n,r,{once:true})))}
+const ready=()=>w.classList.add('in');
 m.addEventListener(t.bgIsVideo?'loadeddata':'load',ready,{once:true});
 m.src=t.bgUrl;w.append(m,document.createElement('i'));bgFx(w,t,small?.22:1);return w}
 function bgFx(w,t,k=1){const m=w.firstChild,b=t.bgBlur*k;
 m.style.filter=b?`blur(${b}px)`:'none';
 m.style.transform=`scale(${1+t.bgBlur*.0045})`;   // прячем светлые края размытия
 w.lastChild.style.opacity=t.bgDim/100}
-function bgDrop(w,ms){w.classList.remove('in');setTimeout(()=>{const m=w.firstChild;if(m.tagName==='VIDEO'){m.pause();m.removeAttribute('src');m.load()}w.remove()},ms)}
+function bgDrop(w,ms){w._off=true;w.classList.remove('in');setTimeout(()=>{const m=w.firstChild;if(m.tagName==='VIDEO'){m.pause();m.removeAttribute('src');m.load()}w.remove()},ms)}
 function bgSync(host,t,small){
 const key=t&&t.bgUrl||'';
 if((host.dataset.key||'')!==key){host.dataset.key=key;
-host.querySelectorAll('.tbg').forEach(w=>bgDrop(w,small?0:950));
+host.querySelectorAll('.tbg').forEach(w=>bgDrop(w,small?0:350));
 host._l=key?bgLayer(t,small):null;if(host._l)host.appendChild(host._l)}
 else if(host._l)bgFx(host._l,t,small?.22:1)}
 function applyTrackBg(){
@@ -1793,7 +1818,7 @@ once('n',t?t.name:'Нет трека',v=>{const n=$('name');n.textContent=v;last
 once('w',win.innerWidth+'x'+win.innerHeight,()=>{const n=$('name');n.classList.remove('run');const o=n.scrollWidth-$('nameBox').clientWidth;if(o>2){n.style.setProperty('--s',-o+'px');n.style.setProperty('--d',5+o/30+'s');n.classList.add('run')}});
 once('a',art.kind+art.src,()=>{const p=$('pic');if(art.src)p.replaceChildren(media(art.src,art.kind==='video'));else p.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>'});
 const own=t&&t.bgUrl,src=own?t.bgUrl:art.src;
-once('b',src||'-',()=>{const g=$('bg');if(src)g.replaceChildren(media(src,own?t.bgIsVideo:art.kind==='video'));else{const g0=d.createElement('div');g0.style.background='linear-gradient(150deg,color-mix(in srgb,var(--c1) 60%,#0c0b18),#0c0b18 55%,color-mix(in srgb,var(--c2) 38%,#0c0b18))';g.replaceChildren(g0)}last.f=null});
+once('b',src||'-',()=>{const g=$('bg');if(src){const m=media(src,own?t.bgIsVideo:art.kind==='video');g.replaceChildren(m);if(own&&t.bgIsVideo)bgFollow(m,()=>pipDoc===d&&m.isConnected)}else{const g0=d.createElement('div');g0.style.background='linear-gradient(150deg,color-mix(in srgb,var(--c1) 60%,#0c0b18),#0c0b18 55%,color-mix(in srgb,var(--c2) 38%,#0c0b18))';g.replaceChildren(g0)}last.f=null});
 once('f',own?t.bgBlur+'|'+t.bgDim:'cover',()=>{const m=$('bg').firstChild;if(!src){m.style.filter='none';return}const bl=own?t.bgBlur*.4:30;m.style.filter=`${bl?`blur(${bl}px) `:''}brightness(${own?1-t.bgDim/100:.7})`;m.style.transform=`scale(${1+bl*.01})`});
 once('p',playing,v=>$('pi').setAttribute('d',v?'M7 4h2.6q1.2 0 1.2 1.2v13.6q0 1.2-1.2 1.2H7q-1.2 0-1.2-1.2V5.200q0-1.200 1.200-1.200zM14.400 4H17q1.200 0 1.200 1.200v13.600q0 1.200-1.200 1.200h-2.600q-1.200 0-1.200-1.200V5.200q0-1.200 1.200-1.200z':'M7.500 4.900v14.200q0 1.500 1.300.700l11-7.100q1.100-.700 0-1.400l-11-7.100q-1.300-.800-1.300.700z'));
 once('s',shuf,v=>$('sh').classList.toggle('lit',v));once('r',rep,v=>$('rp').classList.toggle('lit',v));
@@ -1872,7 +1897,7 @@ const draw=()=>{
 const now=performance.now(),dt=Math.min(.1,(now-t0)/1000);t0=now;
 const t=cur>=0?tracks[cur]:null,cv=getArtMedia(),own=t&&t.bgUrl;
 put(art,cv.src||'-',()=>mk(cv.src,cv.kind==='video'));
-put(bg,(own?t.bgUrl:cv.src)||'-',()=>own?mk(t.bgUrl,t.bgIsVideo):mk(cv.src,cv.kind==='video'),own?{blur:t.bgBlur,dim:t.bgDim/100}:{blur:34,dim:.3});
+put(bg,(own?t.bgUrl:cv.src)||'-',()=>{if(!own)return mk(cv.src,cv.kind==='video');const m=mk(t.bgUrl,t.bgIsVideo);if(t.bgIsVideo)bgFollow(m,()=>!off&&bg.a===m);return m},own?{blur:t.bgBlur,dim:t.bgDim/100}:{blur:34,dim:.3});
 fade(art,dt);fade(bg,dt);
 const e=1-Math.exp(-dt*4);c1=mix(c1,hex('--c1','#7c5cbf'),e);c2=mix(c2,hex('--c2','#38bdf8'),e);
 amp+=((playing?1:0)-amp)*(1-Math.exp(-dt*5));const b=bassLevel();lvl+=(b-lvl)*(1-Math.exp(-dt*(b>lvl?22:5)));ph+=dt*(.25+amp*1.1+lvl*1.6);
